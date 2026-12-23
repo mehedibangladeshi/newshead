@@ -109,12 +109,11 @@ Open `http://localhost:8000`. The web reader defaults to Front Page and also
 offers Focus and Photo Grid views. Category filters, preferences, and saved
 stories are stored in the browser.
 
-Deploy `web/` as a static Vercel project: choose the **Other** preset, set
-**Root Directory** to `web`, and leave install and build commands empty. Use
-`.` as the output directory, or leave it at Vercel's default static behavior.
-Point the custom domain `newshead.greytechlab.com` at the project. The reader
-loads the existing GitHub Pages JSON feed directly; feed updates need no proxy
-or web redeploy.
+Import this repository into Vercel and leave **Root Directory** at the
+repository root. The root `vercel.json` tells Vercel to publish `web/` without
+an install or build step. Use `main` as the production branch and add
+`newshead.greytechlab.com` under **Domains**. The reader loads the existing
+GitHub Pages JSON feed directly; feed updates need no proxy or web redeploy.
 
 ## Mobile release build
 
