@@ -97,7 +97,26 @@ See `docs/superpowers/specs/2026-08-20-newshead-v1-design.md` for the full desig
 and `docs/superpowers/plans/2026-08-23-dynamic-categories-and-filters.md` for the
 category-filtering/timestamp/branding feature's implementation plan.
 
-### Release build
+## Web
+
+Run the static site locally from the repository root:
+
+```bash
+python3 -m http.server --directory web 8000
+```
+
+Open `http://localhost:8000`. The web reader defaults to Front Page and also
+offers Focus and Photo Grid views. Category filters, preferences, and saved
+stories are stored in the browser.
+
+Deploy `web/` as a static Vercel project: choose the **Other** preset, set
+**Root Directory** to `web`, and leave install and build commands empty. Use
+`.` as the output directory, or leave it at Vercel's default static behavior.
+Point the custom domain `newshead.greytechlab.com` at the project. The reader
+loads the existing GitHub Pages JSON feed directly; feed updates need no proxy
+or web redeploy.
+
+## Mobile release build
 
 Always build release APKs with `app/scripts/build_release_apk.sh` (splits the
 build into one APK per CPU architecture instead of one ~49MB universal APK).
