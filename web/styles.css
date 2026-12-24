@@ -227,20 +227,83 @@ main { min-width: 0; padding-block: 31px 2.5rem; }
 .front-page .article-actions button:hover:enabled { background: var(--wash); }
 
 #filters-dialog {
-  width: min(100% - 2rem, 28rem);
-  max-height: calc(100% - 2rem);
-  padding: 1.25rem;
-  border: 1px solid #76534a;
+  --filter-inset: 1.5rem;
+  width: min(100% - 2rem, 41.25rem);
+  height: min(35.375rem, 100dvh - 2rem);
+  max-height: none;
+  max-width: none;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--card);
   color: var(--ink);
 }
+#filters-dialog[open] { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; }
 #filters-dialog::backdrop { background: #0c0908c9; }
-#filters-dialog form { margin-top: 1rem; }
-#filter-options { display: grid; gap: .75rem; margin-top: .75rem; }
-#filter-options select { max-width: 100%; padding: .45rem; border-radius: 6px; background: var(--masthead); }
-#filter-options fieldset { min-width: 0; border: 1px solid #76534a; }
-#filter-options input { accent-color: var(--accent); }
+#filters-dialog form {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .75rem;
+  padding: .875rem var(--filter-inset);
+}
+#filters-dialog form:first-child { border-bottom: 1px solid var(--line); }
+#filters-dialog h2 { font-size: 1.625rem; line-height: 1.15; letter-spacing: -.025em; }
+#filters-help, #filter-empty { color: var(--muted); font-size: .875rem; }
+#filters-help { margin-top: .25rem; }
+#filters-dialog button { min-height: 44px; }
+#filters-dialog :is(.filter-close, #filter-reset) { border-color: transparent; background: transparent; }
+#filters-dialog .filter-close { width: 44px; flex: none; padding: 0; }
+#filter-groups {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-inline: var(--filter-inset);
+  border-bottom: 1px solid var(--line);
+}
+#filter-groups button {
+  flex-wrap: wrap;
+  gap: .25rem;
+  padding-inline: .125rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+#filter-groups button[aria-pressed="true"] { border-bottom-color: var(--accent); color: var(--accent); font-weight: 700; }
+.filter-count { padding-inline: .375rem; border-radius: 999px; background: var(--wash); color: var(--accent); font-size: .75rem; }
+.filter-content { overflow: auto; overscroll-behavior: contain; padding: .875rem var(--filter-inset) 1.125rem; }
+#filter-source-search {
+  width: 100%;
+  min-height: 44px;
+  margin-bottom: .5rem;
+  padding: .5rem .75rem;
+  border: 1px solid #76534a;
+  border-radius: 6px;
+  background: var(--masthead);
+  caret-color: var(--accent);
+}
+#filter-source-search::placeholder { color: var(--muted); }
+#filter-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1.5rem; }
+#filter-options label {
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+  min-height: 44px;
+  padding-block: .375rem;
+  border-bottom: 1px solid var(--line);
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+#filter-options input { flex: none; width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
+#filters-dialog .filter-footer { border-top: 1px solid var(--line); background: var(--masthead); }
+#filters-dialog #filter-reset { padding-inline: .25rem; color: var(--accent); }
+#filters-dialog #filter-reset[aria-disabled="true"] { opacity: .55; cursor: default; }
+#filters-dialog :is(.filter-close, #filter-reset:not([aria-disabled="true"]), #filter-groups button):hover { background: var(--wash); }
+#filters-dialog .filter-done { min-width: 5.5rem; border-color: transparent; background: var(--accent); color: var(--masthead); font-weight: 750; }
+#filters-dialog .filter-done:hover { background: #ffb6ad; }
 
 @media (max-width: 1050px) {
   .reader-shell { grid-template-columns: 155px minmax(0, 1fr); gap: 23px; }
@@ -263,6 +326,17 @@ main { min-width: 0; padding-block: 31px 2.5rem; }
 }
 
 @media (max-width: 600px) {
+  #filters-dialog {
+    --filter-inset: 1rem;
+    inset: auto 0 0;
+    width: 100%;
+    height: min(40rem, 86dvh);
+    margin: 0;
+    border-width: 1px 0 0;
+    border-radius: 16px 16px 0 0;
+  }
+  #filters-dialog .filter-footer { padding-bottom: max(.875rem, env(safe-area-inset-bottom)); }
+  #filter-options { grid-template-columns: minmax(0, 1fr); }
   .front-page { grid-template-columns: minmax(0, 1fr); }
   .front-more { grid-template-columns: minmax(0, 1fr); }
   .front-lead .article-body, .focus-stage .article-body { padding: 1rem; }

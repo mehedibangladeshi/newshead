@@ -68,11 +68,25 @@
     </main>
   </div>
 
-  <dialog id="filters-dialog" aria-labelledby="filters-title">
-    <h2 id="filters-title">Filters</h2>
-    <div id="filter-options"></div>
+  <dialog id="filters-dialog" aria-labelledby="filters-title" aria-describedby="filters-help">
     <form method="dialog">
-      <button class="button" type="submit">Close</button>
+      <div>
+        <h2 id="filters-title" tabindex="-1" autofocus>Filters</h2>
+        <p id="filters-help">Changes apply as you go.</p>
+      </div>
+      <button type="submit" class="filter-close" aria-label="Close filters">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </form>
+    <div id="filter-groups" role="group" aria-label="Filter groups"></div>
+    <div class="filter-content">
+      <input id="filter-source-search" type="search" placeholder="Find a source" aria-label="Find a source" hidden>
+      <div id="filter-options" role="group" aria-label="Languages"></div>
+      <p id="filter-empty" role="status"></p>
+    </div>
+    <form method="dialog" class="filter-footer">
+      <button id="filter-reset" type="button" aria-disabled="true">Reset filters</button>
+      <button class="filter-done" type="submit">Done</button>
     </form>
   </dialog>
 </body>

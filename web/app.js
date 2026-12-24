@@ -13,13 +13,16 @@ const refreshButton = $('refresh-button');
 const filtersButton = $('filters-button');
 const filtersDialog = $('filters-dialog');
 const filterOptions = $('filter-options');
+const sourceSearch = $('filter-source-search');
+const filterReset = $('filter-reset');
 const viewButtons = [...document.querySelectorAll('#view-switch button[data-view]')];
 const views = {
   'front-page': 'Lead story and highlights',
   'focus': 'Swipe sideways for categories. Swipe up or down at page edges for stories.',
   'photo-grid': 'Stories in photos',
 };
-const filterGroups = { category: 'Categories', source: 'Sources', language: 'Languages' };
+const filterGroups = { language: 'Languages', category: 'Categories', source: 'Sources' };
+let filterGroup = 'language';
 const languageNames = new Map([['bn', 'বাংলা'], ['en', 'English']]);
 const storyArrows = new Map([['ArrowRight', 1], ['ArrowDown', 1], ['ArrowLeft', -1], ['ArrowUp', -1]]);
 const batchSize = 12;
@@ -229,35 +232,64 @@ function chooseCategory(key, direction) {
   }
 }
 
+const groupButtons = Object.entries(filterGroups).map(([group, title]) => {
+  const control = button(title, () => {
+    if (filterGroup === group) return;
+    filterGroup = group;
+    renderFilters();
+    filterOptions.parentElement.scrollTop = 0;
+  });
+  const count = element('span', 'filter-count');
+  control.append(count);
+  $('filter-groups').append(control);
+  return { group, title, control, count };
+});
+
+function updateFilterControls() {
+  for (const { group, title, control, count } of groupButtons) {
+    const hidden = excluded[group].size;
+    control.setAttribute('aria-pressed', group === filterGroup);
+    control.setAttribute('aria-label', hidden ? `${title}, ${hidden} hidden` : title);
+    count.textContent = hidden || '';
+    count.hidden = !hidden;
+  }
+  filterReset.setAttribute('aria-disabled', !Object.values(excluded).some((keys) => keys.size));
+}
+
 function renderFilters() {
   const previous = filterOptions.contains(document.activeElement) ? document.activeElement : null;
-  const options = {
-    category: editionFeed.categories.map(({ key, label }) => [key, label]),
-    source: [...new Set(editionFeed.articles.map((story) => story.source))].map((key) => [key, key]),
-    language: [...new Set(editionFeed.articles.map((story) => story.language))]
-      .map((key) => [key, languageNames.get(key) ?? key]),
-  };
-  filterOptions.replaceChildren(...Object.entries(filterGroups).map(([group, title]) => {
-    const fieldset = element('fieldset');
-    fieldset.append(element('legend', '', title));
-    for (const [key, label] of options[group]) {
-      const input = element('input');
-      input.type = 'checkbox';
-      input.name = group;
-      input.value = key;
-      input.checked = !excluded[group].has(key);
-      const option = element('label');
-      option.append(input, ' ', label);
-      const row = element('div');
-      row.append(option);
-      fieldset.append(row);
-    }
-    return fieldset;
+  const group = filterGroup;
+  sourceSearch.hidden = group !== 'source';
+  filterOptions.setAttribute('aria-label', filterGroups[group]);
+  let options;
+  if (group === 'category') {
+    options = editionFeed.categories.map(({ key, label }) => [key, label]);
+  } else if (group === 'source') {
+    const term = sourceSearch.value.trim().normalize('NFC').toLowerCase();
+    options = [...new Set(editionFeed.articles.map((story) => story.source))]
+      .filter((key) => key.normalize('NFC').toLowerCase().includes(term))
+      .sort((a, b) => a.localeCompare(b)).map((key) => [key, key]);
+  } else {
+    options = [...new Set(editionFeed.articles.map((story) => story.language))].sort()
+      .map((key) => [key, languageNames.get(key) ?? key]);
+  }
+  filterOptions.replaceChildren(...options.map(([key, label]) => {
+    const input = element('input');
+    input.type = 'checkbox';
+    input.value = key;
+    input.checked = !excluded[group].has(key);
+    const text = element('span', '', label);
+    if (group === 'language' && key === 'bn') text.lang = 'bn';
+    const option = element('label');
+    option.append(input, text);
+    return option;
   }));
+  $('filter-empty').textContent = options.length ? '' : group === 'source' && sourceSearch.value.trim()
+    ? 'No sources match your search.' : `No ${filterGroups[group].toLowerCase()} available.`;
+  updateFilterControls();
   if (previous) {
-    const next = [...filterOptions.querySelectorAll('input')].find((input) =>
-      input.name === previous.name && input.value === previous.value);
-    (next ?? filtersDialog.querySelector('form button')).focus({ preventScroll: true });
+    const next = [...filterOptions.querySelectorAll('input')].find((input) => input.value === previous.value);
+    (next ?? groupButtons.find((item) => item.group === group).control).focus();
   }
 }
 
@@ -666,20 +698,37 @@ document.addEventListener('visibilitychange', () => {
 });
 
 filtersButton.addEventListener('click', () => {
+  sourceSearch.value = '';
   renderFilters();
   filtersDialog.showModal();
+  filterOptions.parentElement.scrollTop = 0;
   scheduleAuto();
 });
 filtersDialog.addEventListener('close', scheduleAuto);
 shareDialog.addEventListener('close', scheduleAuto);
-filterOptions.addEventListener('change', ({ target }) => {
-  const { name, value, checked } = target;
-  if (checked) excluded[name].delete(value);
-  else excluded[name].add(value);
+sourceSearch.addEventListener('input', () => {
+  renderFilters();
+  filterOptions.parentElement.scrollTop = 0;
+});
+
+function applyFilters() {
   writePreference('filters', Object.fromEntries(Object.entries(excluded).map(([group, keys]) => [group, [...keys]])));
   updateCategories();
   storyLimit = batchSize;
   renderReader();
+  updateFilterControls();
+}
+
+filterOptions.addEventListener('change', ({ target }) => {
+  if (target.checked) excluded[filterGroup].delete(target.value);
+  else excluded[filterGroup].add(target.value);
+  applyFilters();
+});
+filterReset.addEventListener('click', () => {
+  if (filterReset.getAttribute('aria-disabled') === 'true') return;
+  for (const keys of Object.values(excluded)) keys.clear();
+  applyFilters();
+  renderFilters();
 });
 
 document.addEventListener('focusin', scheduleAuto);
