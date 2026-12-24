@@ -193,6 +193,7 @@ Control corners are gently squared (`6px`), the view-switch frame is `9px`, and 
 - **Story actions:** The standard secondary button is an outlined warm surface. “Read at publisher” uses a stronger wash and pale red text; pressed controls pick up the same palette. Front Page uses quiet, unfilled Save and Share buttons and `44px` minimum action heights. Enabled outlined and publisher actions warm to `#492925` on hover; Front Page's unfilled buttons instead use the wash.
 - **Filters:** A native dialog slides in as a right drawer on desktop and a full-width bottom sheet at `600px` and below. Languages, Categories, and Sources collapse independently and show their counts in the headers. Sources has its own search. Filters apply immediately; Reset filters and Done stay visible below the scrollable groups. Reduced motion skips the slide.
 - **Control states:** Interactive elements share a `2px` soft-red `:focus-visible` outline with `3px` offset. Native disabled buttons use `.55` opacity and the default cursor. Loading, empty, and error messages are readable text, not a separate red error-control variant.
+- **Story coverage:** Front Page, Focus, and Photo Grid cards may disclose “Covered by N sources,” listing other reports with source, language, and publisher link. The native disclosure leaves the lead report's actions unchanged; Saved has no coverage control.
 
 ## Do's and Don'ts
 

@@ -131,5 +131,5 @@ Do:
 - Do use the `2px` soft-red outline with `3px` offset for visible keyboard focus.
 - Do use `14px` clipped panels for enclosed feature cards and `1px` rules for compact story lists.
 - Do keep directional Focus motion to the `220ms` settle and omit it when reduced motion is requested.
-Components (16): Category navigation, Reader tools, Story cards, Story actions, Filters, Control states, View Switch, Category Option, Search Input, Utility Buttons, Outlined Story Button, Publisher Link, Front Page Lead, Focus Stage, Photo Grid Lead, Filters Dialog
+Components (17): Category navigation, Reader tools, Story cards, Story actions, Filters, Control states, Story coverage, View Switch, Category Option, Search Input, Utility Buttons, Outlined Story Button, Publisher Link, Front Page Lead, Focus Stage, Photo Grid Lead, Filters Dialog
 Full: .impeccable/design-full.md (read a section when you need its detail)

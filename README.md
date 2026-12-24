@@ -65,6 +65,16 @@ the category taxonomy later.
     Tribune's and Bangla Tribune's listings only carry a timestamp on some
     cards (same CMS), so a null rate there reflects the source, not a bug.
 
+## Story groups
+
+The web reader groups reports about the same event, showing a “Covered by N sources” disclosure on cards. Groups are generated at 08:00 and 18:00 Asia/Dhaka and published as `groups.json` beside `articles.json`. The workflow uses the `TOKENS_BD_API_KEY` GitHub Actions secret (locally, in the git-ignored `tokens.env`). Run it locally with:
+
+```bash
+set -a; . ./tokens.env; set +a; uv run --no-project --python 3.12 --with-requirements scraper/requirements-groups.txt python scripts/group_stories.py --feed https://mehedibangladeshi.github.io/newshead/articles.json --out groups.json
+```
+
+There is no retry: a failed grouping run keeps the previous groups, and stories published between runs remain ungrouped. If a scrape cannot read `groups.json`, it is missing until the next grouping run.
+
 ## App
 
 ```bash

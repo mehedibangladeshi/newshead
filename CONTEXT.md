@@ -25,6 +25,9 @@ The output of the reusable `scripts/discover_sections.py` tool: every raw Source
 A Canonical Category currently shown as a pill/tab in the app: it exists in the fetched `categories` list, has at least one fetched article, and the user hasn't unchecked it in the category filter. One derived list drives both the pill bar and the swipeable feed — there's no separate concept of a "tab list" versus a "filter list." Always ordered by the fetched `categories` list's own order (`main` first), never re-sorted by the app.
 _Avoid_: Tab, active category (both mean this only in passing — use Visible Category for the app-wide derived list itself)
 
+**Story group**:
+A set of reports about the same event, represented in the web reader by one lead report and a disclosure listing other reports. Read, Save, and Share act on the lead report.
+
 **Saved Article**:
 An article the reader chose to keep; it is kept as a snapshot so it stays readable after it drops out of the feed. Removing it is the reader's choice; refreshes never remove it. Saved Articles ignore category/language/source filters.
 
