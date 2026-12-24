@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadFeed } from '../web/feed.js';
+import { collapseGroups, loadFeed, loadGroups } from '../web/feed.js';
 
 const publisher = 'https://publisher.example/story';
 const story = {
@@ -164,4 +164,74 @@ test('aborts a stalled JSON body within the fetch timeout', async (t) => {
   assert.deepEqual(await loadFeed(), { feed, cached: true });
   assert.equal(timer.mock.callCount(), 1);
   assert.deepEqual(clear.mock.calls.map(({ arguments: args }) => args), [[1]]);
+});
+
+const generatedAt = '2026-12-23T12:00:00+00:00';
+
+test('loads groups, dropping invalid ids and undersized groups and bounding the size', async (t) => {
+  const stub = browser(t);
+  stub.serve({ generatedAt, groups: [['a', 'b', 5, null, ''], ['c'], ['d', 'd'], 'ef', null, ['g', 'h']] });
+  assert.deepEqual(await loadGroups(), [['a', 'b'], ['g', 'h']]);
+  assert.equal(stub.fetch.mock.calls[0].arguments[0],
+    'https://mehedibangladeshi.github.io/newshead/groups.json');
+  assert.equal(stub.items.size, 0);
+
+  const ids = Array.from({ length: 80 }, (_, i) => `id${i}`);
+  stub.serve({ generatedAt, groups: Array.from({ length: 2500 }, () => ids) });
+  const bounded = await loadGroups();
+  assert.equal(bounded.length, 2000);
+  assert.equal(bounded[0].length, 50);
+});
+
+test('returns no groups on any failure', async (t) => {
+  const stub = browser(t);
+  assert.deepEqual(await loadGroups(), []);
+  stub.respond(() => ({ ok: false, status: 404 }));
+  assert.deepEqual(await loadGroups(), []);
+  stub.respond(() => ({ ok: true, json: async () => { throw new SyntaxError('Bad JSON'); } }));
+  assert.deepEqual(await loadGroups(), []);
+  for (const raw of [null, [], {}, { generatedAt }, { groups: [['a', 'b']] }, { generatedAt, groups: {} }]) {
+    stub.serve(raw);
+    assert.deepEqual(await loadGroups(), []);
+  }
+
+  t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
+    assert.equal(delay, 3_000);
+    queueMicrotask(callback);
+    return 1;
+  });
+  t.mock.method(globalThis, 'clearTimeout', () => {});
+  stub.respond((_url, { signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }));
+  assert.deepEqual(await loadGroups(), []);
+});
+
+const report = (id, source, category = 'world', language = 'en') => ({ id, source, category, language });
+const ids = (stories) => stories.map(({ id }) => id);
+
+test('collapses an event under its first matching report and lists other categories', () => {
+  const articles = [report('x', 'X'), report('a', 'A'), report('b', 'B'), report('c', 'C', 'main'),
+    report('a2', 'A')];
+  const found = articles.filter(({ category }) => category === 'world');
+  const { stories, coverage } = collapseGroups(found, articles, [['c', 'b', 'a', 'a2', 'gone']], () => true);
+  assert.deepEqual(ids(stories), ['x', 'a']);
+  assert.deepEqual([...coverage.keys()], ['a']);
+  assert.deepEqual(ids(coverage.get('a')), ['c', 'b', 'a2']);
+});
+
+test('omits filtered reports and leaves events with under two sources alone', () => {
+  const articles = [report('a', 'A'), report('a2', 'A'), report('b', 'B'), report('c', 'C', 'main', 'bn')];
+  const groups = [['a', 'a2', 'b', 'c']];
+  const found = articles.slice(0, 3);
+  assert.deepEqual(ids(collapseGroups(found, articles, groups, ({ language }) => language !== 'bn')
+    .coverage.get('a')), ['a2', 'b']);
+
+  const single = collapseGroups(found.slice(0, 2), articles, groups, ({ source }) => source === 'A');
+  assert.deepEqual(ids(single.stories), ['a', 'a2']);
+  assert.equal(single.coverage.size, 0);
+
+  const unknown = collapseGroups(found, articles, [['a', 'gone'], ['nope', 'missing']], () => true);
+  assert.deepEqual(ids(unknown.stories), ['a', 'a2', 'b']);
+  assert.equal(unknown.coverage.size, 0);
 });

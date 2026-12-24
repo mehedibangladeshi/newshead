@@ -1,6 +1,10 @@
 const FEED_URL = 'https://mehedibangladeshi.github.io/newshead/articles.json';
 const CACHE_KEY = 'newshead.feed.v1';
 const TIMEOUT_MS = 15_000;
+const GROUPS_URL = 'https://mehedibangladeshi.github.io/newshead/groups.json';
+const GROUPS_TIMEOUT_MS = 3_000;
+const MAX_GROUPS = 2_000;
+const MAX_GROUP_SIZE = 50;
 
 function text(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -113,4 +117,48 @@ export async function loadFeed({ refresh = false } = {}) {
     // A storage failure does not invalidate the fetched edition.
   }
   return { feed, cached: false };
+}
+
+// Grouping is optional: every failure means "no groups", never a feed error.
+export async function loadGroups() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), GROUPS_TIMEOUT_MS);
+  try {
+    const response = await fetch(GROUPS_URL, { cache: 'no-cache', signal: controller.signal });
+    if (!response.ok) return [];
+    const raw = await response.json();
+    if (!Number.isFinite(Date.parse(raw?.generatedAt)) || !Array.isArray(raw.groups)) return [];
+    return raw.groups.slice(0, MAX_GROUPS)
+      .map((group) => Array.isArray(group)
+        ? [...new Set(group.slice(0, MAX_GROUP_SIZE).filter((id) => typeof id === 'string' && id))]
+        : [])
+      .filter((group) => group.length > 1);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+// The first matching member leads its event; `passes` decides which other reports it may list.
+export function collapseGroups(matching, articles, groups, passes) {
+  const byId = new Map(articles.map((story) => [story.id, story]));
+  const groupOf = new Map();
+  for (const group of groups) {
+    for (const id of group) if (!groupOf.has(id)) groupOf.set(id, group);
+  }
+  const seen = new Set();
+  const hidden = new Set();
+  const coverage = new Map();
+  for (const lead of matching) {
+    const group = groupOf.get(lead.id);
+    if (!group || seen.has(group)) continue;
+    seen.add(group);
+    const others = group.filter((id) => id !== lead.id && groupOf.get(id) === group)
+      .map((id) => byId.get(id)).filter((story) => story && passes(story));
+    if (new Set([lead, ...others].map((story) => story.source)).size < 2) continue;
+    coverage.set(lead.id, others);
+    for (const story of others) hidden.add(story.id);
+  }
+  return { stories: matching.filter((story) => !hidden.has(story.id)), coverage };
 }

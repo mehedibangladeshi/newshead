@@ -1,4 +1,4 @@
-import { loadFeed } from './feed.js';
+import { collapseGroups, loadFeed, loadGroups } from './feed.js';
 
 const $ = (id) => document.getElementById(id);
 const feedRegion = $('feed');
@@ -48,6 +48,9 @@ let showingSaved = false;
 let storyLimit = batchSize;
 let savedLimit = batchSize;
 let matching = [];
+let groups = [];
+let coverage = new Map();
+const openCoverage = new Set();
 let focusIndex = 0;
 let autoTimer;
 let touching = false;
@@ -329,6 +332,49 @@ function articleActions(story, showRead) {
   return actions;
 }
 
+function languageLabel(code, className) {
+  const label = element('span', className, languageNames.get(code) ?? code);
+  label.lang = code;
+  return label;
+}
+
+function coverageList(lead, others) {
+  const stories = [lead, ...others];
+  const details = element('details', 'coverage');
+  const summary = element('summary');
+  summary.dataset.control = 'coverage';
+  const languages = element('span', 'coverage-languages');
+  [...new Set(stories.map((story) => story.language))].forEach((code, i) => {
+    if (i) languages.append(' · ');
+    languages.append(languageLabel(code));
+  });
+  summary.append(element('span', '', `Covered by ${new Set(stories.map((story) => story.source)).size} sources`), languages);
+  const list = element('ul');
+  list.append(...others.map((story) => {
+    const link = publisherLink(story, '', `coverage:${story.id}`);
+    const meta = element('span', 'article-meta');
+    meta.append(element('span', 'article-source', story.source), languageLabel(story.language, 'article-language'));
+    const title = element('span', 'coverage-title', story.headline);
+    title.lang = story.language;
+    link.append(meta, title);
+    const item = element('li');
+    item.append(link);
+    return item;
+  }));
+  details.append(summary, list);
+  // Any member may lead after a refresh or filter change, so remember all of them.
+  details.open = stories.some((story) => openCoverage.has(story.id));
+  details.addEventListener('toggle', () => {
+    // The whole group, so closing also forgets members that are filtered out right now.
+    for (const id of groups.find((ids) => ids.includes(lead.id)) ?? []) {
+      if (details.open) openCoverage.add(id);
+      else openCoverage.delete(id);
+    }
+    scheduleAuto();
+  });
+  return details;
+}
+
 function storyCard(story, layout, { image = true, lead = false, snippet = false } = {}) {
   const focus = layout === 'focus-stage';
   const card = element('article', `article-card ${layout}`.trim());
@@ -351,9 +397,7 @@ function storyCard(story, layout, { image = true, lead = false, snippet = false 
   const body = element('div', 'article-body');
   const meta = element('p', 'article-meta');
   meta.append(element('span', 'article-source', story.source));
-  const language = element('span', 'article-language', languageNames.get(story.language) ?? story.language);
-  language.lang = story.language;
-  meta.append(language);
+  meta.append(languageLabel(story.language, 'article-language'));
   const title = element('h2', 'article-title');
   title.lang = story.language;
   title.append(publisherLink(story, story.headline, 'headline'));
@@ -363,6 +407,8 @@ function storyCard(story, layout, { image = true, lead = false, snippet = false 
     summary.lang = story.language;
     body.append(summary);
   }
+  const others = coverage.get(story.id);
+  if (others) body.append(coverageList(story, others));
   if (!focus) body.append(articleActions(story, lead || showingSaved));
   if (layout === 'photo-lead') card.prepend(body);
   else card.append(body);
@@ -475,6 +521,7 @@ function renderReader(direction) {
   heading.textContent = showingSaved ? 'Saved' : allowedCategories.find(({ key }) => key === categoryKey)?.label ?? 'Stories';
   note.textContent = showingSaved ? '' : views[view];
   if (!direction) focusStatus.textContent = '';
+  coverage = new Map();
 
   if (showingSaved) {
     if (saved.length) renderList(saved);
@@ -483,9 +530,11 @@ function renderReader(direction) {
     if (!refreshing) feedRegion.append(emptyState('Could not load the edition', 'Check your connection and try again.',
       button('Retry', () => refresh(), 'button-primary', 'retry')));
   } else {
-    matching = editionFeed.articles.filter((story) => story.category === categoryKey &&
-      !excluded.source.has(story.source) && !excluded.language.has(story.language) &&
+    const passes = (story) => !excluded.category.has(story.category) &&
+      !excluded.source.has(story.source) && !excluded.language.has(story.language);
+    const found = editionFeed.articles.filter((story) => story.category === categoryKey && passes(story) &&
       (!query || searchText(story.headline).includes(query) || searchText(story.snippet).includes(query)));
+    ({ stories: matching, coverage } = collapseGroups(found, editionFeed.articles, groups, passes));
     if (!matching.length) {
       const title = allowedCategories.length ? 'No matching stories' : 'No categories are visible';
       let details = 'Adjust your filters to show stories.';
@@ -494,7 +543,9 @@ function renderReader(direction) {
       }
       feedRegion.append(emptyState(title, details));
     } else if (view === 'focus') {
-      focusIndex = Math.max(0, matching.findIndex((story) => story.id === focusByCategory.get(categoryKey)));
+      const current = focusByCategory.get(categoryKey);
+      focusIndex = Math.max(0, matching.findIndex((story) =>
+        story.id === current || coverage.get(story.id)?.some(({ id }) => id === current)));
       focusByCategory.set(categoryKey, matching[focusIndex].id);
       renderFocus(direction);
     } else {
@@ -503,7 +554,14 @@ function renderReader(direction) {
   }
 
   if (control) {
-    const candidates = [...feedRegion.querySelectorAll(`[data-control="${control}"]:not(:disabled)`)];
+    const candidates = [...feedRegion.querySelectorAll('[data-control]:not(:disabled)')]
+      .filter((node) => node.dataset.control === control);
+    if (!candidates.length && control.startsWith('coverage:')) {
+      const id = control.slice('coverage:'.length);
+      const group = groups.find((ids) => ids.includes(id)) ?? groups.find((ids) => ids.includes(previousId));
+      candidates.push(...[...feedRegion.querySelectorAll('[data-control="coverage"]')]
+        .filter((node) => group?.includes(node.closest('[data-story-id]').dataset.storyId)));
+    }
     const replacement = candidates.find((node) => node.closest('[data-story-id]')?.dataset.storyId === previousId);
     (replacement ?? candidates[0] ?? (control === 'retry' ? refreshButton : $('main')))
       .focus({ preventScroll: true });
@@ -612,8 +670,10 @@ async function refresh(manual = true) {
   attemptedRefresh = true;
   let updated = false;
   try {
+    const pendingGroups = loadGroups();
     const result = await loadFeed({ refresh: refreshNetwork });
     if (!result.cached || !editionFeed) {
+      groups = await pendingGroups;
       editionFeed = result.feed;
       cached = result.cached;
       updated = true;
@@ -652,10 +712,10 @@ function advanceStory(step) {
 
 function canAutoAdvance() {
   if (!inFocus() || !autoScroll || touching || document.hidden || matching.length < 2 ||
-      document.activeElement.closest('.article-actions, .article-title, input, select')) return false;
+      document.activeElement.closest('.article-actions, .article-title, .coverage, input, select')) return false;
   const selection = getSelection();
   const card = feedRegion.querySelector('.focus-stage');
-  return card && !(selection && !selection.isCollapsed && selection.containsNode(card, true));
+  return card && !card.querySelector('.coverage[open]') && !(selection && !selection.isCollapsed && selection.containsNode(card, true));
 }
 
 function scheduleAuto() {
@@ -739,7 +799,7 @@ window.addEventListener('scroll', scheduleAuto, { passive: true });
 document.addEventListener('keydown', (event) => {
   if (!inFocus() || matching.length < 2 || event.defaultPrevented || event.altKey || event.ctrlKey ||
       event.metaKey || event.shiftKey ||
-      event.target.closest('a, input, select, textarea, [contenteditable], #view-switch, #categories, .reader-tools, .article-actions')) return;
+      event.target.closest('a, input, select, textarea, [contenteditable], #view-switch, #categories, .reader-tools, .article-actions, .coverage')) return;
   const step = storyArrows.get(event.key);
   if (!step) return;
   if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && !event.target.closest('.focus-navigation')) {
@@ -756,7 +816,7 @@ document.addEventListener('touchstart', (event) => {
   const stage = event.target.closest('.focus-stage');
   swipe = null;
   if (!stage || !inFocus() || event.touches.length !== 1 ||
-      event.target.closest('a, button, input, select, textarea, [contenteditable]')) return;
+      event.target.closest('a, button, input, select, textarea, [contenteditable], .coverage')) return;
   const { clientX: x, clientY: y } = event.touches[0];
   const scroller = document.scrollingElement;
   swipe = { stage, x, y, top: scroller.scrollTop, bottom: scroller.scrollHeight - scroller.clientHeight };
