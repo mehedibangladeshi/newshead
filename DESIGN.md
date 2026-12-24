@@ -107,8 +107,7 @@ components:
   filters-dialog:
     backgroundColor: "{colors.warm-card}"
     textColor: "{colors.paper-ink}"
-    rounded: "{rounded.panel}"
-    width: "min(100% - 2rem, 41.25rem)"
+    width: "min(100%, 29rem)"
 ---
 
 # Design System: NewsHead

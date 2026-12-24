@@ -107,8 +107,7 @@ components:
   filters-dialog:
     backgroundColor: "{colors.warm-card}"
     textColor: "{colors.paper-ink}"
-    rounded: "{rounded.panel}"
-    width: "min(100% - 2rem, 41.25rem)"
+    width: "min(100%, 29rem)"
 ---
 
 # Design System: NewsHead
@@ -192,7 +191,7 @@ Control corners are gently squared (`6px`), the view-switch frame is `9px`, and 
 - **Reader tools:** Search, Filters, Saved, and icon-only Refresh form a utility group. Search has a muted border and placeholder, a soft-red caret, and a `2.375rem` minimum height shared by the utility buttons. Utility controls get a washed hover; pressed Saved pairs wash with soft-red text.
 - **Story cards:** Source and language sit above the linked headline; the headline underlines on hover. Feature cards turn media and text into one clipped panel. Front Page stack rows and Saved entries use dividers instead of enclosing every story. Focus groups Previous, Next, counter, and Auto-scroll above the story, separate from the publisher, save, and share actions below. Its navigation buttons disable when fewer than two stories are available.
 - **Story actions:** The standard secondary button is an outlined warm surface. “Read at publisher” uses a stronger wash and pale red text; pressed controls pick up the same palette. Front Page uses quiet, unfilled Save and Share buttons and `44px` minimum action heights. Enabled outlined and publisher actions warm to `#492925` on hover; Front Page's unfilled buttons instead use the wash.
-- **Filters:** A native modal on desktop and bottom sheet at `600px` and below. Languages, Categories, and Sources switch one scrollable list at a time; soft red marks the current group and its hidden count. Sources has its own search. Filters apply immediately, and Reset filters and Done stay visible below the list.
+- **Filters:** A native dialog slides in as a right drawer on desktop and a full-width bottom sheet at `600px` and below. Languages, Categories, and Sources collapse independently and show their counts in the headers. Sources has its own search. Filters apply immediately; Reset filters and Done stay visible below the scrollable groups. Reduced motion skips the slide.
 - **Control states:** Interactive elements share a `2px` soft-red `:focus-visible` outline with `3px` offset. Native disabled buttons use `.55` opacity and the default cursor. Loading, empty, and error messages are readable text, not a separate red error-control variant.
 
 ## Do's and Don'ts
