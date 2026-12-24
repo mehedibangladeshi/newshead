@@ -3,3 +3,8 @@ __pycache__/
 *.pyc
 .venv/
 /articles.json
+*.env
+.DS_Store
+.gemini/
+.pi/
+graphify-out/

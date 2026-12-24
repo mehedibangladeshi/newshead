@@ -1,0 +1,58 @@
+# .github/workflows/group-stories.yml
+name: Group stories and publish groups
+
+on:
+  schedule:
+    - cron: '0 2,12 * * *'   # 08:00 / 18:00 Asia/Dhaka (UTC+6)
+  workflow_dispatch:
+
+# Shared with scrape.yml: both replace the whole gh-pages branch.
+concurrency:
+  group: scrape-and-publish
+  cancel-in-progress: false
+
+jobs:
+  group:
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: docker build -f Dockerfile.groups -t newshead-groups .
+      # Read the branch itself, not the Pages CDN, which can serve an older
+      # articles.json that we would then republish.
+      - uses: actions/checkout@v7
+        with:
+          ref: gh-pages
+          path: current
+          persist-credentials: false
+      # publish/ is created here, by the runner user, so the next checkout can
+      # delete the root-owned files the container writes into it.
+      - run: |
+          test -z "$(find current -type l)"  # never follow a symlink off the branch
+          mkdir -p publish
+          cp current/articles.json publish/articles.json
+          if [ -f current/groups.json ]; then cp current/groups.json publish/groups.json; fi
+      # Mounts only publish/, and only this step sees the API key.
+      - run: docker run --rm -e TOKENS_BD_API_KEY -v "$PWD/publish:/data" newshead-groups --feed /data/articles.json --out /data/groups.json
+        env:
+          TOKENS_BD_API_KEY: ${{ secrets.TOKENS_BD_API_KEY }}
+      # The output is root-owned; make sure the runner user can read it.
+      - run: docker run --rm -v "$PWD/publish:/data" --entrypoint chmod newshead-groups -R a+rX /data
+      # scrape-fallback.yml is not in this concurrency group, so take the
+      # latest articles.json again in case it published while we were grouping.
+      - uses: actions/checkout@v7
+        with:
+          ref: gh-pages
+          path: current
+          persist-credentials: false
+      - run: test -z "$(find current -type l)" && cp current/articles.json publish/articles.json
+      - uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: publish
+          keep_files: false
+          force_orphan: true

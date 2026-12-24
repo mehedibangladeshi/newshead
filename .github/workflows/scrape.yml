@@ -33,6 +33,25 @@ jobs:
       - run: |
           mkdir -p publish
           cp articles.json publish/articles.json
+      # Publishing replaces the whole branch, so carry over the groups.json
+      # from group-stories.yml. Best effort: it must never block articles.json,
+      # and the mv means publish/ never holds a partial file.
+      - continue-on-error: true
+        run: |
+          fetched=false
+          for attempt in 1 2 3; do
+            if timeout 60 git fetch --depth=1 origin gh-pages; then fetched=true; break; fi
+            sleep 5
+          done
+          if [ "$fetched" = false ]; then
+            echo "::warning::Could not fetch gh-pages; publishing without groups.json"
+          elif ! git cat-file -e FETCH_HEAD:groups.json; then
+            echo "No groups.json on gh-pages yet"
+          elif git show FETCH_HEAD:groups.json > groups.json.tmp && [ -s groups.json.tmp ]; then
+            mv groups.json.tmp publish/groups.json
+          else
+            echo "::warning::Could not read groups.json; publishing without it"
+          fi
       - uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}

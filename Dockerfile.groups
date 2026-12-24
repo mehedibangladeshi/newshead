@@ -1,0 +1,20 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 HF_HOME=/opt/huggingface
+
+WORKDIR /app
+
+COPY scraper/requirements-groups.txt scraper/requirements-groups.txt
+# CPU-only torch first, so the default index's CUDA build is never pulled in.
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+        "$(grep '^torch==' scraper/requirements-groups.txt)" \
+    && pip install --no-cache-dir -r scraper/requirements-groups.txt
+
+COPY scraper/__init__.py scraper/story_groups.py scraper/
+COPY scripts/group_stories.py scripts/
+
+# Bake in the pinned model so runs need no Hugging Face access.
+RUN python -c "from scraper.story_groups import load_model; load_model()"
+ENV HF_HUB_OFFLINE=1
+
+ENTRYPOINT ["python", "scripts/group_stories.py"]
