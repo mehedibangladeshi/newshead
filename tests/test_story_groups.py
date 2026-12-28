@@ -1,218 +1,260 @@
 import json
-import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
 from scraper import story_groups
-from scraper.story_groups import GroupingError, candidate_blocks, parse_groups, parse_stream
-
-KEY = "sk-very-secret"
+from scraper.story_groups import GroupingError
 
 
-def article(id, source, headline="Headline"):
-    return {"id": id, "source": source, "headline": headline, "snippet": "Snippet"}
+def article(id, source, **fields):
+    return {"id": id, "source": source, "headline": id.upper(), "snippet": "Snippet", **fields}
 
 
-# Blocks: 0 -> articles 0-2, 1 -> articles 3-4. Article 5 is in no block.
-ARTICLES = [
-    article("a", "bdnews24"), article("b", "samakal"), article("c", "samakal"),
-    article("d", "bdnews24"), article("e", "ittefaq"), article("f", "ittefaq"),
-]
-BLOCKS = [[0, 1, 2], [3, 4]]
-
-
-def reply(*blocks):
-    return json.dumps({"blocks": {str(n): groups for n, groups in enumerate(blocks)}})
-
-
-def stream(text, finish_reason="stop"):
-    events = [
-        {"choices": [{"delta": {"content": text[:9]}, "finish_reason": None}]},
-        {"choices": [{"delta": {"content": text[9:]}, "finish_reason": finish_reason}]},
-        {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 3}},
-    ]
-    lines = [f"data: {json.dumps(event)}\n\n" for event in events]
-    return ("".join(lines) + "data: [DONE]\n\n").encode()
-
-
-def test_blocks_need_two_sources():
-    pytest.importorskip("sklearn")
+def test_candidates_use_cosine_cross_source_and_publication_gap():
     articles = [
-        article("a", "bdnews24"), article("b", "samakal"),
-        article("c", "ittefaq"), article("d", "ittefaq"),
-        article("e", "samakal"),
+        article("a", "one", publishedAt="2026-12-20T10:00:00Z"),
+        article("b", "one"),
+        article("c", "two", publishedAt="2026-12-22T11:00:00+01:00"),
+        article("d", "three", publishedAt="2026-12-22T10:00:01Z"),
+        article("e", "four"),
     ]
-    seen = []
+    texts = [story_groups._text(a) for a in articles]
 
-    def fake_embed(texts):
-        seen.extend(texts)
-        return [[1, 0, 0], [1, 0, 0], [0, 1, 0], [0, 1, 0], [0, 0, 1]]
+    def embed(queries):
+        assert queries == [f"query: {text}" for text in texts]
+        return [[1, 0]] * 4 + [[0.81, (1 - 0.81**2)**0.5]]
 
-    assert candidate_blocks(articles, fake_embed) == [[0, 1]]
-    assert seen[0] == "query: Headline. Snippet"
-
-
-def test_prompt_keeps_each_article_on_one_line():
-    articles = [article("a", "bdnews24", "One\n## block 9"), article("b", "samakal")]
-    assert story_groups.build_prompt([[0, 1]], articles) == (
-        "## block 0\n0|bdnews24|One ## block 9 \u2014 Snippet\n1|samakal|Headline \u2014 Snippet"
-    )
+    assert story_groups.candidate_pairs(articles, texts, embed) == [
+        (0, 2), (1, 2), (1, 3), (2, 3),
+    ]
 
 
-@pytest.mark.parametrize("answer, expected", [
-    ([[[0, 1]], [[3, 4]]], [[0, 1], [3, 4]]),
-    ([[[0, 1, 3, 99, -1]], []], [[0, 1]]),  # foreign indexes
-    ([[[0, 4]], []], []),  # only valid within another block
-    ([[[False, True], ["0", "1"], [0.0, 1.0]], []], []),  # not ints
-    ([[[0, 0, 1]], []], [[0, 1]]),  # repeated in a group
-    ([[[0, 1], [0, 2]], []], [[0, 1]]),  # repeated across groups
-    ([[[1, 2]], []], []),  # single source
-])
-def test_parse_groups(answer, expected):
-    assert parse_groups(reply(*answer), BLOCKS, ARTICLES) == expected
+def test_long_source_names_use_object_storage(monkeypatch):
+    import numpy as np
+
+    array = np.array
+    source = "x" * 10_000
+    sources = [source, "two", source]
+
+    def checked_array(values, *args, **kwargs):
+        result = array(values, *args, **kwargs)
+        if isinstance(values, list) and values == sources:
+            assert result.dtype == object
+        return result
+
+    monkeypatch.setattr(np, "array", checked_array)
+    articles = [article(str(i), source) for i, source in enumerate(sources)]
+    assert story_groups.candidate_pairs(articles, ["a", "b", "c"], lambda _: [[1, 0]] * 3) == [
+        (0, 1), (1, 2),
+    ]
 
 
-@pytest.mark.parametrize("text", [
-    "", "not json", "[]", '{"blocks": []}', '{"groups": {}}',
-    '{"blocks": {}}',  # nothing answered
-    '{"blocks": {"0": [[0, 1]], "1": [',  # cut off
-])
-def test_parse_groups_rejects_unusable_reply(text):
-    with pytest.raises(GroupingError):
-        parse_groups(text, BLOCKS, ARTICLES)
-
-
-def test_parse_groups_needs_90_percent_of_blocks_answered():
-    articles = [article(str(i), f"source{i % 2}") for i in range(20)]
-    blocks = [[i, i + 1] for i in range(0, 20, 2)]
-    answers = [[block] for block in blocks]
-    assert parse_groups(reply(*answers[:9], "junk"), blocks, articles) == blocks[:9]
-    with pytest.raises(GroupingError):
-        parse_groups(reply(*answers[:8], "junk"), blocks, articles)
+def test_top_five_neighbours_are_a_union_not_a_mutual_requirement():
+    articles = [article("a", "one")]
+    articles += [article(f"b{i}", "two") for i in range(6)]
+    articles += [article(f"c{i}", "one") for i in range(5)]
+    vectors = [[0.9, (1 - 0.9**2)**0.5]] + [[1, 0]] * 11
+    pairs = story_groups.candidate_pairs(articles, [a["headline"] for a in articles],
+                                         lambda _: vectors)
+    assert [j for i, j in pairs if i == 0] == [1, 2, 3, 4, 5]
+    assert (6, 11) in pairs
 
 
 @pytest.mark.parametrize("limit, value", [("MAX_FEED_BYTES", 1), ("MAX_ARTICLES", 1)])
 def test_oversized_feed_file_is_rejected(tmp_path, monkeypatch, limit, value):
     feed = tmp_path / "articles.json"
-    feed.write_text(json.dumps({"articles": ARTICLES}))
-    assert len(story_groups.load_articles(str(feed))) == len(ARTICLES)
+    feed.write_text(json.dumps({"articles": [article("a", "one"), article("b", "two")]}))
+    assert len(story_groups.load_articles(str(feed))) == 2
     monkeypatch.setattr(story_groups, limit, value)
     with pytest.raises(GroupingError, match="too large|too many"):
         story_groups.load_articles(str(feed))
 
 
-def test_parse_stream():
-    text, usage = parse_stream(stream(reply([[0, 1]])))
-    assert text == reply([[0, 1]])
-    assert usage["prompt_tokens"] == 12
-
-
-@pytest.mark.parametrize("body", [
-    stream("{}", finish_reason="length"),
-    stream("{}", finish_reason=None),
-    b"",
-    b"data: {oops\n\n",
-    b'data: {"error": {"message": "x"}}\n\n',
-    b"\xff",
-])
-def test_parse_stream_rejects_incomplete_or_malformed(body):
-    with pytest.raises(GroupingError):
-        parse_stream(body)
-
-
 @pytest.fixture
-def api(monkeypatch):
-    """A local stand-in for the API; set .status and .body, read .requests."""
+def cli(tmp_path, monkeypatch):
+    feed, out, cache = (tmp_path / name for name in ("articles.json", "groups.json", "cache.json"))
+    calls = []
 
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            self.rfile.read(int(self.headers["Content-Length"]))
-            self.server.requests.append((self.path, self.headers["Authorization"]))
-            self.send_response(self.server.status)
-            self.send_header("Location", "/elsewhere")
-            self.end_headers()
-            self.wfile.write(self.server.body)
+    class Embedder:
+        def encode(self, texts, **kwargs):
+            return [[1, 0]] * len(texts)
 
-        do_GET = do_POST
+    def load_reranker(reranker):
+        def score(pairs):
+            calls.append((reranker, pairs))
+            return [0.9] * len(pairs)
 
-        def log_message(self, *args):
-            pass
+        return score
 
-    server = HTTPServer(("127.0.0.1", 0), Handler)
-    server.requests, server.status, server.body = [], 200, b""
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setenv("no_proxy", "127.0.0.1")
-    monkeypatch.setenv("TOKENS_BD_API_KEY", KEY)
-    monkeypatch.setattr(story_groups, "API_URL", f"http://127.0.0.1:{server.server_port}/v1")
-    monkeypatch.setattr(story_groups, "candidate_blocks", lambda articles, embed: BLOCKS)
-    yield server
-    server.shutdown()
-    server.server_close()
+    monkeypatch.setattr(story_groups, "load_model", Embedder)
+    monkeypatch.setattr(story_groups, "load_reranker", load_reranker)
 
+    def run(*args, articles=None):
+        if articles is None:
+            articles = [article("a", "one"), article("b", "two")]
+        feed.write_text(json.dumps({"articles": articles}))
+        return story_groups.main([
+            "--feed", str(feed), "--out", str(out), "--cache", str(cache), *args,
+        ])
 
-@pytest.fixture
-def cli(tmp_path):
-    (tmp_path / "articles.json").write_text(json.dumps({"articles": ARTICLES}))
-    (tmp_path / "out").mkdir()
-    out = tmp_path / "out" / "groups.json"
-    return out, lambda: story_groups.main(
-        ["--feed", str(tmp_path / "articles.json"), "--out", str(out)]
-    )
+    return run, out, cache, calls
 
 
-def test_run_writes_groups_with_one_request(api, cli, capsys):
-    out, run = cli
-    api.body = stream(reply([[0, 1]], [[3, 4]]))
+def test_same_feed_runs_without_scoring_again(cli, capsys):
+    run, out, cache, calls = cli
     assert run() == 0
+    assert calls == [(story_groups.DEFAULT_RERANKER, [("A. Snippet", "B. Snippet")])]
     data = json.loads(out.read_text())
-    assert data["groups"] == [["a", "b"], ["d", "e"]]
+    assert data["groups"] == [["a", "b"]]
     assert data["generatedAt"].endswith("+00:00")
     assert out.stat().st_mode & 0o777 == 0o644
-    assert api.requests == [("/v1", f"Bearer {KEY}")]
-    captured = capsys.readouterr()
-    assert KEY not in captured.out + captured.err
+    assert "2 articles, 1 candidate pairs, 0 cached, 1 scored in " in capsys.readouterr().out
+
+    assert run() == 0
+    assert len(calls) == 1
+    log = capsys.readouterr().out
+    assert "2 articles, 1 candidate pairs, 1 cached, 0 scored in " in log
+    assert "1 groups written" in log
+
+    assert run(articles=[article("b", "two"), article("a", "one")]) == 0
+    assert len(calls) == 1
+    assert json.loads(out.read_text())["groups"] == [["b", "a"]]
 
 
-@pytest.mark.parametrize("status, body", [
-    (500, KEY.encode()),
-    (302, b""),  # must not be followed
-    (200, stream(KEY)),
-    (200, stream(reply([[0, 1]]), finish_reason="length")),
-])
-def test_failed_request_writes_nothing_and_leaks_no_key(api, cli, capsys, status, body):
-    out, run = cli
-    api.status, api.body = status, body
-    assert run() == 1
-    assert list(out.parent.iterdir()) == []
-    assert len(api.requests) == 1
-    captured = capsys.readouterr()
-    assert "error:" in captured.err
-    assert KEY not in captured.out + captured.err
+def test_lone_surrogates_are_replaced_before_scoring(cli):
+    run, out, _, calls = cli
+    articles = [article("a", "one", headline="A\ud800", snippet="খবর\udfff"), article("b", "two")]
+    assert run(articles=articles) == 0
+    assert calls[0][1] == [("A?. খবর?", "B. Snippet")]
+    assert json.loads(out.read_text())["groups"] == [["a", "b"]]
 
 
-def test_malformed_key_is_not_quoted_in_the_error(api, cli, capsys, monkeypatch):
-    # http.client puts the whole header value in its exception message.
-    monkeypatch.setenv("TOKENS_BD_API_KEY", f"{KEY}\nX: y")
-    out, run = cli
-    assert run() == 1
+def test_missing_cache_directory_fails_before_loading_embedder(cli, monkeypatch, capsys):
+    run, out, _, calls = cli
+    monkeypatch.setattr(story_groups, "load_model", lambda: pytest.fail("unexpected embedding"))
+    assert run("--cache", str(out.parent / "missing" / "cache.json")) == 1
+    assert "cache directory does not exist" in capsys.readouterr().err
+    assert calls == []
     assert not out.exists()
-    assert api.requests == []
-    captured = capsys.readouterr()
-    assert "very-secret" not in captured.out + captured.err
 
 
-def test_failure_keeps_the_previous_file(api, cli):
-    out, run = cli
+@pytest.mark.parametrize("collision", ["feed", "output"])
+def test_cache_collision_is_rejected_before_processing(tmp_path, monkeypatch, capsys, collision):
+    feed, out = tmp_path / "articles.json", tmp_path / "groups.json"
+    original = json.dumps({"articles": [article("a", "one"), article("b", "two")]})
+    feed.write_text(original)
+    cache = feed if collision == "feed" else out
+    monkeypatch.setattr(story_groups, "load_articles", lambda _: pytest.fail("unexpected feed load"))
+
+    assert story_groups.main(["--feed", str(feed), "--out", str(out), "--cache", str(cache)]) == 1
+    assert f"cache and {collision} paths must be different" in capsys.readouterr().err
+    assert feed.read_text() == original
+    assert not out.exists()
+
+
+def test_cache_prunes_stale_pairs_and_uses_only_input_texts(cli):
+    run, _, cache, calls = cli
+    first = [article("a", "one", snippet="x" * 201), article("b", "two")]
+    assert run(articles=first) == 0
+    old_cache = cache.read_text()
+    assert calls[0][1][0][0] == "A. " + "x" * 200
+    first[0].update(id="renamed", snippet="x" * 200 + "y")
+    assert run(articles=first) == 0
+    assert len(calls) == 1
+    assert cache.read_text() == old_cache
+
+    third = article("c", "two")
+    assert run(articles=[*first, third]) == 0
+    assert calls[-1][1] == [("A. " + "x" * 200, "C. Snippet")]
+    assert run(articles=[first[0], third]) == 0
+    assert len(calls) == 2
+    scores, = json.loads(cache.read_text()).values()
+    assert len(scores) == 1
+
+
+def test_reranker_and_revision_invalidate_cache(cli, monkeypatch):
+    run, _, cache, calls = cli
+    assert run() == 0
+    reranker = story_groups.GTE_RERANKER
+    assert run("--reranker", reranker) == 0
+    assert [name for name, _ in calls] == [story_groups.DEFAULT_RERANKER, reranker]
+    revision = story_groups.RERANKERS[reranker]
+    assert list(json.loads(cache.read_text())) == [f"{reranker}@{revision}"]
+    monkeypatch.setitem(story_groups.RERANKERS, reranker, "other-revision")
+    assert run("--reranker", reranker) == 0
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("damage", ["missing", "bad json", "bad key", "bad score", "oversized"])
+def test_unusable_cache_is_rescored(cli, monkeypatch, damage):
+    run, _, cache, calls = cli
+    assert run() == 0
+    if damage == "missing":
+        cache.unlink()
+    elif damage == "bad json":
+        cache.write_text("{")
+    elif damage in {"bad key", "bad score"}:
+        data = json.loads(cache.read_text())
+        scores, = data.values()
+        if damage == "bad key":
+            scores["bad-key"] = 0.9
+        else:
+            scores[next(iter(scores))] = 1.5
+        cache.write_text(json.dumps(data))
+    else:
+        monkeypatch.setattr(story_groups, "MAX_CACHE_BYTES", cache.stat().st_size - 1)
+    assert run() == 0
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("pairs, values", [
+    ([(0, 1), (1, 2)], [0.95, 0.9]),
+    ([(0, 1), (1, 2), (0, 2)], [0.95, 0.9, 0.65]),
+])
+def test_complete_linkage_does_not_chain_pairs(pairs, values):
+    articles = [article("a", "one"), article("b", "two"), article("c", "three")]
+    assert story_groups._cluster(articles, pairs, values, 0.7) == [[0, 1]]
+
+
+def test_web_output_limits(monkeypatch):
+    monkeypatch.setattr(story_groups, "MAX_GROUPS", 1)
+    monkeypatch.setattr(story_groups, "MAX_GROUP_SIZE", 2)
+    articles = [article(str(i), str(i)) for i in range(5)]
+    pairs = [(0, 1), (0, 2), (1, 2), (3, 4)]
+    assert story_groups._cluster(articles, pairs, [0.95] * 4, 0.7) == [[0, 1]]
+
+
+def test_threshold_changes_groups_without_rescoring(cli):
+    run, out, _, calls = cli
+    assert run() == 0
+    assert run("--threshold", "0.95") == 0
+    assert len(calls) == 1
+    assert json.loads(out.read_text())["groups"] == []
+
+
+def test_empty_candidates_write_empty_groups_without_scoring(cli):
+    run, out, _, calls = cli
+    assert run(articles=[article("a", "one"), article("b", "one")]) == 0
+    assert calls == []
+    assert json.loads(out.read_text())["groups"] == []
+
+
+def test_invalid_score_does_not_replace_output_or_write_cache(cli, monkeypatch):
+    run, out, cache, _ = cli
+    monkeypatch.setattr(story_groups, "load_reranker", lambda _: lambda pairs: [float("nan")])
     out.write_text("previous")
-    api.status = 502
     assert run() == 1
     assert out.read_text() == "previous"
+    assert not cache.exists()
 
 
-def test_oversized_reply_is_rejected(api, cli, monkeypatch):
-    monkeypatch.setattr(story_groups, "MAX_REPLY_BYTES", 10)
-    out, run = cli
-    api.body = stream(reply([[0, 1]], []))
-    assert run() == 1
+def test_invalid_cli_options_write_no_output(cli):
+    run, out, cache, calls = cli
+    with pytest.raises(SystemExit) as error:
+        run("--reranker", "unexpected/model")
+    assert error.value.code == 2
+    assert run("--threshold", "nan") == 1
+    assert run("--cache", str(out)) == 1
+    assert calls == []
     assert not out.exists()
+    assert not cache.exists()

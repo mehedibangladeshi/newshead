@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI entry point: python scripts/group_stories.py --feed <https url|path> --out <path>"""
+"""Group stories locally; use --help for reranker and score-cache options."""
 import os
 import sys
 
