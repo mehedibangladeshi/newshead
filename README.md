@@ -1,7 +1,7 @@
 # NewsHead
 
 A self-scraping news app: a Python pipeline scrapes 17 Bengali/English news
-sources 4x/day, classifies articles into an 18-category taxonomy (17 topics
+sources 3x/day, classifies articles into an 18-category taxonomy (17 topics
 plus a per-source Main), tags each with a publish timestamp and language, and
 publishes the result to GitHub Pages. The Flutter app fetches that JSON at
 launch and presents it as a reels-style (TikTok/Instagram-like) vertical,
@@ -19,9 +19,11 @@ python3 -m venv .venv
 .venv/bin/python -m pytest tests/ -v
 ```
 
-`.github/workflows/scrape.yml` runs this automatically 4x/day (7 AM / 11 AM / 4 PM /
-8 PM Asia/Dhaka) and publishes `articles.json` to the `gh-pages` branch, served at
-`https://mehedibangladeshi.github.io/newshead/articles.json`.
+`.github/workflows/scrape.yml` runs this automatically 3x/day (07:00 / 13:00 / 19:00
+Asia/Dhaka) and publishes `articles.json` to the `gh-pages` branch, served at
+`https://mehedibangladeshi.github.io/newshead/articles.json`. Each run reuses thumbnails
+and summaries from the last published feed and drops stories older than 7 days (Netra News
+and The Dissent are exempt; undated stories are kept).
 
 5 of the sources (jugantor, dhakatribune, ittefaq, banglatribune, samakal)
 are Cloudflare-blocked from GitHub-hosted runner IPs (bot protection keyed on
@@ -67,13 +69,13 @@ the category taxonomy later.
 
 ## Story groups
 
-The web reader groups reports about the same event, showing a “Covered by N sources” disclosure on cards. Groups are generated at 08:00 and 18:00 Asia/Dhaka and published as `groups.json` beside `articles.json`. The workflow uses the `TOKENS_BD_API_KEY` GitHub Actions secret (locally, in the git-ignored `tokens.env`). Run it locally with:
+The web reader groups reports about the same event, showing a “Covered by N sources” disclosure on cards; stories show before groups load. `.github/workflows/group-stories.yml` runs after every scrape on a GitHub-hosted `ubuntu-latest` runner, with no paid AI API and no secret. It uses `intfloat/multilingual-e5-small` to pick candidate pairs and `BAAI/bge-reranker-v2-m3` to score them (threshold 0.7), saves pair scores in `actions/cache`, and publishes `groups.json` beside `articles.json`. `.github/workflows/grouping-trial.yml` compares rerankers on a feed snapshot; it runs only on a push to the `grouping-trial` branch and publishes nothing. Run grouping locally with:
 
 ```bash
-set -a; . ./tokens.env; set +a; uv run --no-project --python 3.12 --with-requirements scraper/requirements-groups.txt python scripts/group_stories.py --feed https://mehedibangladeshi.github.io/newshead/articles.json --out groups.json
+uv run --no-project --python 3.12 --with-requirements scraper/requirements-groups.txt python scripts/group_stories.py --feed https://mehedibangladeshi.github.io/newshead/articles.json --out groups.json
 ```
 
-There is no retry: a failed grouping run keeps the previous groups, and stories published between runs remain ungrouped. If a scrape cannot read `groups.json`, it is missing until the next grouping run.
+There is no retry: a failed grouping run keeps the previous groups, and stories published since remain ungrouped until a later run succeeds. If a scrape cannot read `groups.json`, it is missing until the next grouping run.
 
 ## App
 
