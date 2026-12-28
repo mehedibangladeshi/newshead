@@ -1,0 +1,120 @@
+# .github/workflows/grouping-trial.yml
+# Compares two rerankers on one feed snapshot. Publishes nothing: results are
+# in the job summary and the run's artifacts.
+name: Grouping trial
+
+on:
+  push:
+    branches: [grouping-trial]
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          curl -fsSL --retry 3 --max-time 120 --max-filesize 20000000 -o articles.json https://mehedibangladeshi.github.io/newshead/articles.json
+          jq -es 'length == 1 and (.[0].articles | type == "array" and length > 0)' articles.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: feed
+          path: articles.json
+          if-no-files-found: error
+
+  trial:
+    needs: snapshot
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: bge
+            reranker: BAAI/bge-reranker-v2-m3
+          - name: gte
+            reranker: Alibaba-NLP/gte-multilingual-reranker-base
+    name: trial (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    env:
+      RERANKER: ${{ matrix.reranker }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu "$(grep '^torch==' scraper/requirements-groups.txt)"
+          pip install -r scraper/requirements-groups.txt
+      - uses: actions/download-artifact@v8
+        with:
+          name: feed
+          path: feed
+      # Also downloads both models, so the timings below exclude downloads.
+      - name: Score one same-event and one different-event pair
+        shell: bash
+        run: |
+          mkdir out
+          python - <<'EOF' 2>&1 | tee out/pair-check.log
+          import os
+          from scraper.story_groups import load_model, load_reranker
+
+          load_model()
+          same, different = load_reranker(os.environ["RERANKER"])([
+              ("Dhaka metro rail resumes after two-day shutdown",
+               "Metro rail services in Dhaka restart after being closed for two days"),
+              ("Dhaka metro rail resumes after two-day shutdown",
+               "Bangladesh beat Sri Lanka by five wickets in first ODI"),
+          ])
+          line = f"same-event pair: {float(same):.4f}, different-event pair: {float(different):.4f}"
+          print(line)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(f"## {os.environ['RERANKER']}\n\n{line}\n\n")
+          EOF
+      - name: Run grouping cold, cached and at threshold 0.9
+        timeout-minutes: 310   # leaves time to upload what exists
+        shell: python
+        run: |
+          import os, subprocess, sys, time
+
+          failed = False
+          rows = ["| run | exit | wall | peak RSS | output |", "|---|---|---|---|---|"]
+          for name, extra in (("cold", []), ("cached", []), ("threshold-0.9", ["--threshold", "0.9"])):
+              log_path = f"out/{name}.log"
+              start = time.monotonic()
+              with open(log_path, "w") as log:
+                  process = subprocess.Popen(
+                      [sys.executable, "scripts/group_stories.py", "--feed", "feed/articles.json",
+                       "--out", f"out/groups-{name}.json", "--cache", "out/pair-scores.json",
+                       "--reranker", os.environ["RERANKER"], *extra],
+                      stdout=log, stderr=subprocess.STDOUT)
+                  _, status, usage = os.wait4(process.pid, 0)  # peak RSS of this run only
+              wall = time.monotonic() - start
+              code = os.waitstatus_to_exitcode(status)
+              with open(log_path) as log:
+                  text = log.read()
+              print(f"--- {name}: exit {code}, {wall:.0f}s\n{text}", flush=True)
+              result = "; ".join(line for line in text.splitlines()
+                                 if "candidate pairs" in line or line.endswith("groups written")
+                                 or line.startswith("error:"))
+              if name != "cold" and ", 0 scored" not in result:
+                  result += " **expected 0 scored**"
+                  failed = True
+              failed = failed or code != 0
+              rows.append(f"| {name} | {code} | {wall:.0f}s | {usage.ru_maxrss / 1024:.0f} MiB | {result} |")
+              if code != 0:
+                  break
+          table = "\n".join(rows) + "\n"
+          with open("out/summary.md", "w") as file:
+              file.write(table)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as file:
+              file.write(table)
+          sys.exit(failed)
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: trial-${{ matrix.name }}
+          path: out/

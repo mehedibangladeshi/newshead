@@ -3,7 +3,7 @@ name: Scrape and publish articles (hosted-runner fallback)
 
 on:
   schedule:
-    - cron: '0 0,3,7,9,12,15,18 * * *'   # 2h after the primary self-hosted schedule
+    - cron: '0 3,9,15 * * *'   # 2h after the primary self-hosted schedule
   workflow_dispatch:
 
 # Deliberately not scrape.yml's group: when the self-hosted runner is down,
@@ -21,14 +21,14 @@ jobs:
       actions: read
     steps:
       # Skip entirely if the primary (self-hosted) job already published
-      # within the last 3h - long enough to always cover an on-time primary
-      # run (2h offset), short enough to never suppress a real outage
-      # (4h gap between cycles).
+      # within the last 4h - long enough to cover an on-time primary run (2h
+      # offset) even if this job starts up to 2h late, short enough that the
+      # previous slot's run (8h earlier) never hides a missed one.
       - id: guard
         run: |
           LATEST=$(gh run list --repo "$REPO" --workflow scrape.yml --json conclusion,createdAt --limit 5 \
             --jq '[.[] | select(.conclusion=="success")] | sort_by(.createdAt) | last | .createdAt')
-          if [ -n "$LATEST" ] && [ $(( ($(date -u +%s) - $(date -u -d "$LATEST" +%s)) / 60 )) -lt 180 ]; then
+          if [ -n "$LATEST" ] && [ $(( ($(date -u +%s) - $(date -u -d "$LATEST" +%s)) / 60 )) -lt 240 ]; then
             echo "already_succeeded=true" >> "$GITHUB_OUTPUT"
           else
             echo "already_succeeded=false" >> "$GITHUB_OUTPUT"

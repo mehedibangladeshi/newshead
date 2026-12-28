@@ -2,57 +2,158 @@
 name: Group stories and publish groups
 
 on:
-  schedule:
-    - cron: '0 2,12 * * *'   # 08:00 / 18:00 Asia/Dhaka (UTC+6)
+  # Follows every scrape. These are the `name:` values of scrape.yml and
+  # scrape-fallback.yml; renaming either one silently breaks this trigger.
+  workflow_run:
+    workflows:
+      - "Scrape and publish articles"
+      - "Scrape and publish articles (hosted-runner fallback)"
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
-# Shared with scrape.yml: both replace the whole gh-pages branch.
+permissions:
+  contents: read
+
+# Deliberately not scrape.yml's group: when the self-hosted runner is down, its
+# queued job would hold that group and block grouping of the fallback's feed.
 concurrency:
-  group: scrape-and-publish
+  group: group-stories
   cancel-in-progress: false
 
 jobs:
+  # Installs third-party packages and runs models, so it gets no write token.
   group:
-    runs-on: [self-hosted, Linux]
-    timeout-minutes: 30
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180   # a first run scores ~9,000 pairs; later runs reuse most of them
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      needed: ${{ steps.guard.outputs.needed }}
+      feed: ${{ steps.guard.outputs.feed }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: docker build -f Dockerfile.groups -t newshead-groups .
       # Read the branch itself, not the Pages CDN, which can serve an older
-      # articles.json that we would then republish.
+      # articles.json.
       - uses: actions/checkout@v7
         with:
           ref: gh-pages
           path: current
           persist-credentials: false
-      # publish/ is created here, by the runner user, so the next checkout can
-      # delete the root-owned files the container writes into it.
-      - run: |
+      # The publish job below names the articles.json it grouped in its commit
+      # message. If that commit is still the tip and the feed is unchanged,
+      # nothing was scraped since (e.g. the fallback exited early).
+      - id: guard
+        run: |
           test -z "$(find current -type l)"  # never follow a symlink off the branch
-          mkdir -p publish
-          cp current/articles.json publish/articles.json
-          if [ -f current/groups.json ]; then cp current/groups.json publish/groups.json; fi
-      # Mounts only publish/, and only this step sees the API key.
-      - run: docker run --rm -e TOKENS_BD_API_KEY -v "$PWD/publish:/data" newshead-groups --feed /data/articles.json --out /data/groups.json
+          feed=$(git -C current rev-parse HEAD:articles.json)
+          echo "feed=$feed" >> "$GITHUB_OUTPUT"
+          if [ -f current/groups.json ] && [ "$(git -C current log -1 --format=%s)" = "groups for articles.json $feed" ]; then
+            echo "The published groups already match the published feed"
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v7
+        if: steps.guard.outputs.needed == 'true'
+        with:
+          python-version: '3.12'
+      # CPU-only torch first, so the default index's CUDA build is never pulled in.
+      - if: steps.guard.outputs.needed == 'true'
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu "$(grep '^torch==' scraper/requirements-groups.txt)"
+          pip install -r scraper/requirements-groups.txt
+      # Keyed on the pinned revisions, so ~2.7 GB is stored again only when a
+      # model changes.
+      - id: models
+        if: steps.guard.outputs.needed == 'true'
+        run: python -c "from scraper.story_groups import *; print('key=models-' + MODEL_REVISION + '-' + RERANKERS[DEFAULT_RERANKER])" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        if: steps.guard.outputs.needed == 'true'
+        with:
+          path: ~/.cache/huggingface/hub
+          key: ${{ steps.models.outputs.key }}
+      # Cache entries cannot be overwritten: save under a new key every run and
+      # restore the newest one.
+      - uses: actions/cache@v6
+        if: steps.guard.outputs.needed == 'true'
+        with:
+          path: pair-scores.json
+          key: pair-scores-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pair-scores-
+      - if: steps.guard.outputs.needed == 'true'
+        run: python scripts/group_stories.py --feed current/articles.json --out groups.json --cache pair-scores.json
+      - uses: actions/upload-artifact@v7
+        if: steps.guard.outputs.needed == 'true'
+        with:
+          name: groups
+          path: groups.json
+          if-no-files-found: error
+          retention-days: 7
+
+  # Holds the write token, so it runs no repo code and no installed packages.
+  publish:
+    needs: group
+    if: needs.group.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: groups
+          path: artifact
+      # The artifact comes from the job that runs third-party code: accept only
+      # one bounded JSON document of the expected shape.
+      - name: Check groups.json
+        shell: bash
+        run: |
+          file=artifact/groups.json
+          [ -f "$file" ] && [ ! -L "$file" ]
+          [ "$(wc -c < "$file")" -le 5000000 ]
+          jq -es 'length == 1 and (.[0].groups | type == "array" and all(.[];
+            type == "array" and all(.[]; type == "string")))' "$file" > /dev/null
+          jq -c '{generatedAt, groups}' "$file" > artifact/clean.json  # publish standard JSON, not the raw bytes
+      # Replaces the whole branch with one orphan commit, as the scrapes do. The
+      # lease rejects the push if a scrape published after our fetch; we then
+      # start again from its articles.json instead of reverting it.
+      - name: Publish
+        shell: bash
         env:
-          TOKENS_BD_API_KEY: ${{ secrets.TOKENS_BD_API_KEY }}
-      # The output is root-owned; make sure the runner user can read it.
-      - run: docker run --rm -v "$PWD/publish:/data" --entrypoint chmod newshead-groups -R a+rX /data
-      # scrape-fallback.yml is not in this concurrency group, so take the
-      # latest articles.json again in case it published while we were grouping.
-      - uses: actions/checkout@v7
-        with:
-          ref: gh-pages
-          path: current
-          persist-credentials: false
-      - run: test -z "$(find current -type l)" && cp current/articles.json publish/articles.json
-      - uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: publish
-          keep_files: false
-          force_orphan: true
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FEED: ${{ needs.group.outputs.feed }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          [[ "$FEED" =~ ^[0-9a-f]{40}$ ]]
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git init -q publish
+          groups=$(git -C publish hash-object -w --no-filters ../artifact/clean.json)
+          cd publish
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3 4 5; do
+            if [ "$attempt" -gt 1 ]; then sleep 5; fi
+            git fetch -q --depth=1 "$url" refs/heads/gh-pages || continue
+            base=$(git rev-parse FETCH_HEAD)
+            # Regular files only; never republish a symlink.
+            kept=$(git ls-tree "$base" -- articles.json .nojekyll | grep '^100644 blob ')
+            grep -q $'\tarticles.json$' <<< "$kept"
+            tree=$(printf '%s\n100644 blob %s\tgroups.json\n' "$kept" "$groups" | git mktree)
+            # The guard step above reads this message. It names the feed that was
+            # grouped, so a newer one fetched just now still gets its own run.
+            commit=$(git commit-tree "$tree" -m "groups for articles.json $FEED")
+            # The helper reads the token from the environment, so it is never in
+            # an argument, a URL or a config file.
+            if git -c credential.helper= \
+                -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' \
+                push --force-with-lease="refs/heads/gh-pages:$base" "$url" "$commit:refs/heads/gh-pages"; then
+              exit 0
+            fi
+            echo "::warning::Push attempt $attempt failed; refetching gh-pages"
+          done
+          echo "::error::Could not publish groups without overwriting gh-pages"
+          exit 1
