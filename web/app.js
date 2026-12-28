@@ -1,4 +1,4 @@
-import { collapseGroups, loadFeed, loadGroups } from './feed.js';
+import { collapseGroups, groupingChanged, loadEdition } from './feed.js';
 
 const $ = (id) => document.getElementById(id);
 const feedRegion = $('feed');
@@ -49,6 +49,7 @@ let storyLimit = batchSize;
 let savedLimit = batchSize;
 let matching = [];
 let groups = [];
+let deferredGroups = null;
 let coverage = new Map();
 const openCoverage = new Set();
 let focusIndex = 0;
@@ -502,6 +503,48 @@ function renderFocus(direction) {
   }
 }
 
+function passesFilters(story) {
+  return !excluded.category.has(story.category) &&
+    !excluded.source.has(story.source) && !excluded.language.has(story.language);
+}
+
+function foundStories() {
+  return editionFeed.articles.filter((story) => story.category === categoryKey && passesFilters(story) &&
+    (!query || searchText(story.headline).includes(query) || searchText(story.snippet).includes(query)));
+}
+
+function applyGroups(next) {
+  // Rebuilding now would remove the Share button that focus returns to.
+  if (sharing || shareDialog.open) {
+    deferredGroups = next;
+    return;
+  }
+  const changed = !showingSaved &&
+    groupingChanged(foundStories(), editionFeed.articles, groups, next, passesFilters);
+  groups = next;
+  if (changed) renderInPlace();
+}
+
+function applyDeferredGroups() {
+  const next = deferredGroups;
+  deferredGroups = null;
+  if (next) applyGroups(next);
+}
+
+// Keeps the topmost story still on screen where a scrolled reader last saw it.
+function renderInPlace() {
+  const cards = () => [...feedRegion.querySelectorAll('[data-story-id]')];
+  const seen = window.scrollY > 0
+    ? cards().map((card) => [card.dataset.storyId, card.getBoundingClientRect()]).filter(([, box]) => box.bottom > 0)
+    : [];
+  renderReader();
+  const rebuilt = new Map(cards().map((card) => [card.dataset.storyId, card]));
+  const anchor = seen.find(([id]) => rebuilt.has(id));
+  if (!anchor) return;
+  const [id, { top }] = anchor;
+  window.scrollBy({ top: rebuilt.get(id).getBoundingClientRect().top - top, behavior: 'instant' });
+}
+
 function renderReader(direction) {
   const active = document.activeElement;
   const control = feedRegion.contains(active) ? active.dataset.control : null;
@@ -530,11 +573,7 @@ function renderReader(direction) {
     if (!refreshing) feedRegion.append(emptyState('Could not load the edition', 'Check your connection and try again.',
       button('Retry', () => refresh(), 'button-primary', 'retry')));
   } else {
-    const passes = (story) => !excluded.category.has(story.category) &&
-      !excluded.source.has(story.source) && !excluded.language.has(story.language);
-    const found = editionFeed.articles.filter((story) => story.category === categoryKey && passes(story) &&
-      (!query || searchText(story.headline).includes(query) || searchText(story.snippet).includes(query)));
-    ({ stories: matching, coverage } = collapseGroups(found, editionFeed.articles, groups, passes));
+    ({ stories: matching, coverage } = collapseGroups(foundStories(), editionFeed.articles, groups, passesFilters));
     if (!matching.length) {
       const title = allowedCategories.length ? 'No matching stories' : 'No categories are visible';
       let details = 'Adjust your filters to show stories.';
@@ -562,7 +601,18 @@ function renderReader(direction) {
       candidates.push(...[...feedRegion.querySelectorAll('[data-control="coverage"]')]
         .filter((node) => group?.includes(node.closest('[data-story-id]').dataset.storyId)));
     }
-    const replacement = candidates.find((node) => node.closest('[data-story-id]')?.dataset.storyId === previousId);
+    let replacement = candidates.find((node) => node.closest('[data-story-id]')?.dataset.storyId === previousId);
+    if (!replacement) {
+      // Regrouping can move a story between its own card and another card's coverage list.
+      const id = control.startsWith('coverage:') ? control.slice('coverage:'.length) : previousId;
+      replacement = [...feedRegion.querySelectorAll('[data-control="headline"]')]
+        .find((node) => node.closest('[data-story-id]').dataset.storyId === id);
+      if (!replacement) {
+        replacement = [...feedRegion.querySelectorAll('.coverage a')]
+          .find((node) => node.dataset.control === `coverage:${id}`);
+        if (replacement) replacement.closest('details').open = true;
+      }
+    }
     (replacement ?? candidates[0] ?? (control === 'retry' ? refreshButton : $('main')))
       .focus({ preventScroll: true });
   }
@@ -654,6 +704,7 @@ async function shareStory(story) {
     }
   } finally {
     sharing = false;
+    applyDeferredGroups();
     scheduleAuto();
     renderStatus();
   }
@@ -669,11 +720,11 @@ async function refresh(manual = true) {
   const refreshNetwork = manual || attemptedRefresh;
   attemptedRefresh = true;
   let updated = false;
+  let followGroups;
   try {
-    const pendingGroups = loadGroups();
-    const result = await loadFeed({ refresh: refreshNetwork });
+    const result = await loadEdition({ refresh: refreshNetwork });
     if (!result.cached || !editionFeed) {
-      groups = await pendingGroups;
+      followGroups = result.followGroups;
       editionFeed = result.feed;
       cached = result.cached;
       updated = true;
@@ -692,6 +743,7 @@ async function refresh(manual = true) {
     renderEdition();
     if (!showingSaved && (updated || !editionFeed)) renderReader();
     else renderStatus();
+    followGroups?.(applyGroups);
   }
 }
 
@@ -773,7 +825,14 @@ filtersButton.addEventListener('click', () => {
   scheduleAuto();
 });
 filtersDialog.addEventListener('close', scheduleAuto);
-shareDialog.addEventListener('close', scheduleAuto);
+shareDialog.addEventListener('close', () => {
+  const focused = document.activeElement;
+  applyDeferredGroups();
+  // A rebuild can push the refocused Share button out of view.
+  const next = document.activeElement;
+  if (next !== focused && feedRegion.contains(next)) next.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+  scheduleAuto();
+});
 sourceSearch.addEventListener('input', () => renderFilterSection(sections.find(({ group }) => group === 'source')));
 
 function applyFilters() {

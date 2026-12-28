@@ -119,25 +119,41 @@ export async function loadFeed({ refresh = false } = {}) {
   return { feed, cached: false };
 }
 
-// Grouping is optional: every failure means "no groups", never a feed error.
+// Grouping is optional: every failure means null ("nothing new"), never a feed error.
 export async function loadGroups() {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), GROUPS_TIMEOUT_MS);
   try {
     const response = await fetch(GROUPS_URL, { cache: 'no-cache', signal: controller.signal });
-    if (!response.ok) return [];
+    if (!response.ok) return null;
     const raw = await response.json();
-    if (!Number.isFinite(Date.parse(raw?.generatedAt)) || !Array.isArray(raw.groups)) return [];
+    if (!Number.isFinite(Date.parse(raw?.generatedAt)) || !Array.isArray(raw.groups)) return null;
     return raw.groups.slice(0, MAX_GROUPS)
       .map((group) => Array.isArray(group)
         ? [...new Set(group.slice(0, MAX_GROUP_SIZE).filter((id) => typeof id === 'string' && id))]
         : [])
       .filter((group) => group.length > 1);
   } catch {
-    return [];
+    return null;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+let adoptedEditions = 0;
+
+// Both requests start together, but the edition never waits for its groups.
+export async function loadEdition(options) {
+  const pending = loadGroups();
+  const result = await loadFeed(options);
+  // Call once this edition is on screen. A newer adopted edition silences these groups.
+  const followGroups = (apply) => {
+    const turn = ++adoptedEditions;
+    return pending.then((groups) => {
+      if (groups && turn === adoptedEditions) apply(groups);
+    });
+  };
+  return { ...result, followGroups };
 }
 
 // The first matching member leads its event; `passes` decides which other reports it may list.
@@ -161,4 +177,12 @@ export function collapseGroups(matching, articles, groups, passes) {
     for (const story of others) hidden.add(story.id);
   }
   return { stories: matching.filter((story) => !hidden.has(story.id)), coverage };
+}
+
+export function groupingChanged(matching, articles, before, after, passes) {
+  const shape = (groups) => {
+    const { stories, coverage } = collapseGroups(matching, articles, groups, passes);
+    return JSON.stringify(stories.map(({ id }) => [id, coverage.get(id)?.map((other) => other.id)]));
+  };
+  return shape(before) !== shape(after);
 }

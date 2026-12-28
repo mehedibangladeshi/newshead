@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { collapseGroups, loadFeed, loadGroups } from '../web/feed.js';
+import { collapseGroups, groupingChanged, loadEdition, loadFeed, loadGroups } from '../web/feed.js';
 
 const publisher = 'https://publisher.example/story';
 const story = {
@@ -183,17 +183,19 @@ test('loads groups, dropping invalid ids and undersized groups and bounding the 
   assert.equal(bounded[0].length, 50);
 });
 
-test('returns no groups on any failure', async (t) => {
+test('returns null on any failure', async (t) => {
   const stub = browser(t);
-  assert.deepEqual(await loadGroups(), []);
+  assert.equal(await loadGroups(), null);
   stub.respond(() => ({ ok: false, status: 404 }));
-  assert.deepEqual(await loadGroups(), []);
+  assert.equal(await loadGroups(), null);
   stub.respond(() => ({ ok: true, json: async () => { throw new SyntaxError('Bad JSON'); } }));
-  assert.deepEqual(await loadGroups(), []);
+  assert.equal(await loadGroups(), null);
   for (const raw of [null, [], {}, { generatedAt }, { groups: [['a', 'b']] }, { generatedAt, groups: {} }]) {
     stub.serve(raw);
-    assert.deepEqual(await loadGroups(), []);
+    assert.equal(await loadGroups(), null);
   }
+  stub.serve({ generatedAt, groups: [] });
+  assert.deepEqual(await loadGroups(), []);
 
   t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
     assert.equal(delay, 3_000);
@@ -204,7 +206,51 @@ test('returns no groups on any failure', async (t) => {
   stub.respond((_url, { signal }) => new Promise((_resolve, reject) => {
     signal.addEventListener('abort', () => reject(signal.reason), { once: true });
   }));
-  assert.deepEqual(await loadGroups(), []);
+  assert.equal(await loadGroups(), null);
+});
+
+test('hands over the edition before its groups and drops groups a newer edition replaced', async (t) => {
+  const stub = browser(t);
+  const answers = [];
+  stub.respond((url) => url.endsWith('/groups.json')
+    ? new Promise((resolve) => answers.push((groups) => resolve(
+      groups ? { ok: true, json: async () => ({ generatedAt, groups }) } : { ok: false })))
+    : { ok: true, json: async () => edition() });
+  const applied = [];
+  const apply = (groups) => applied.push(groups);
+
+  const older = await loadEdition();
+  assert.equal(older.feed.articles.length, 1);
+  const olderDone = older.followGroups(apply);
+  const newer = await loadEdition({ refresh: true });
+  const newerDone = newer.followGroups(apply);
+  answers[1]([['c', 'd']]);
+  await newerDone;
+  answers[0]([['a', 'b']]);
+  await olderDone;
+  assert.deepEqual(applied, [[['c', 'd']]]);
+
+  const failed = (await loadEdition()).followGroups(apply);
+  answers[2](null);
+  await failed;
+  assert.equal(applied.length, 1);
+
+  // A refresh that is never adopted does not silence the edition still on screen.
+  const shown = (await loadEdition()).followGroups(apply);
+  await loadEdition();
+  answers[3]([['e', 'f']]);
+  await shown;
+  assert.deepEqual(applied.at(-1), [['e', 'f']]);
+  answers[4](null);
+});
+
+test('reports a grouping change only when the shown stories would differ', () => {
+  const articles = [report('a', 'A'), report('b', 'B')];
+  const changed = (before, after) => groupingChanged(articles, articles, before, after, () => true);
+  assert.equal(changed([], [['a', 'b']]), true);
+  assert.equal(changed([['a', 'b']], []), true);
+  assert.equal(changed([], [['gone', 'missing']]), false);
+  assert.equal(changed([['a', 'b']], [['b', 'a', 'gone']]), false);
 });
 
 const report = (id, source, category = 'world', language = 'en') => ({ id, source, category, language });
