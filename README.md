@@ -69,7 +69,7 @@ the category taxonomy later.
 
 ## Story groups
 
-The web reader groups reports about the same event, showing a “Covered by N sources” disclosure on cards; stories show before groups load. `.github/workflows/group-stories.yml` runs after every scrape on a GitHub-hosted `ubuntu-latest` runner, with no paid AI API and no secret. It uses `intfloat/multilingual-e5-small` to pick candidate pairs and `BAAI/bge-reranker-v2-m3` to score them (threshold 0.7), saves pair scores in `actions/cache`, and publishes `groups.json` beside `articles.json`. `.github/workflows/grouping-trial.yml` compares rerankers on a feed snapshot; it runs only on a push to the `grouping-trial` branch and publishes nothing. Run grouping locally with:
+The web reader groups reports about the same event, showing a “Covered by N sources” disclosure on cards; stories show before groups load. `.github/workflows/group-stories.yml` runs after every scrape on a GitHub-hosted `ubuntu-latest` runner, with no paid AI API and no secret. It uses `intfloat/multilingual-e5-small` to pick candidate pairs and `BAAI/bge-reranker-v2-m3` to score them (threshold 0.9), saves pair scores in `actions/cache`, and publishes `groups.json` beside `articles.json`. `.github/workflows/grouping-trial.yml` compares rerankers on a feed snapshot; it runs only on a push to the `grouping-trial` branch and publishes nothing. Run grouping locally with:
 
 ```bash
 uv run --no-project --python 3.12 --with-requirements scraper/requirements-groups.txt python scripts/group_stories.py --feed https://mehedibangladeshi.github.io/newshead/articles.json --out groups.json

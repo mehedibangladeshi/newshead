@@ -1,5 +1,5 @@
 # Plan: free, efficient story grouping
-Status: Paused
+Status: Complete
 Host: other · Planner: host · Providers: claude+codex
 Allowed providers: claude+codex
 
@@ -67,4 +67,10 @@ Delta from preview (user reply): idea 2 removed; 4 and 6 added.
 - VERIFY fix 2.1 (2 lines): publish a re-serialised {generatedAt, groups}, not the artifact bytes.
 - result: final checks 164 pytest passed + 1 known Chromium failure; 12/12 node; workflow YAML parses; browser checks pass; own check clean.
 - paused: awaiting user approval to commit on branch grouping-trial and push it (runs the trial only). Main untouched.
+- committed (user yes) 9e5f2a9 13cc371 842f4d4 0bdeab9 7d08f03 on grouping-trial; pushed (user yes).
+- trial run 52255960931 success. BGE: cold 2979 s, peak 3412 MiB, cached 49 s, 279 groups @0.7 / 218 @0.9, bn-en pairs 128 / 93, sample precision (30, host-judged) 80% / 83%. GTE: cold 213 s, 2048 MiB, cached 35 s, 149 / 66 groups, bn-en pairs 9 / 1, precision 87% / 100%.
+- published (user asked): main fast-forwarded to 7d08f03 and pushed; group-stories dispatched, run 52264358943.
+- live: run 52264358943 success (scoring 2047 s, 279 groups); site shows 5/12 grouped cards on Main, no page errors.
+- follow-up (user yes): default threshold 0.7 -> 0.9, light claude-haiku-5-5; 24 grouping tests pass. Applies from the next scrape.
+- tier mix: 1 deep (2.1), 3 standard builders, light verifier/docs; no escalations; retries after review: 1.2 (x2), 1.3 (x2), 2.1.
 

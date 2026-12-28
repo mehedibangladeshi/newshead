@@ -102,7 +102,7 @@ def cli(tmp_path, monkeypatch):
 
 def test_same_feed_runs_without_scoring_again(cli, capsys):
     run, out, cache, calls = cli
-    assert run() == 0
+    assert run("--threshold", "0.7") == 0
     assert calls == [(story_groups.DEFAULT_RERANKER, [("A. Snippet", "B. Snippet")])]
     data = json.loads(out.read_text())
     assert data["groups"] == [["a", "b"]]
@@ -110,13 +110,13 @@ def test_same_feed_runs_without_scoring_again(cli, capsys):
     assert out.stat().st_mode & 0o777 == 0o644
     assert "2 articles, 1 candidate pairs, 0 cached, 1 scored in " in capsys.readouterr().out
 
-    assert run() == 0
+    assert run("--threshold", "0.7") == 0
     assert len(calls) == 1
     log = capsys.readouterr().out
     assert "2 articles, 1 candidate pairs, 1 cached, 0 scored in " in log
     assert "1 groups written" in log
 
-    assert run(articles=[article("b", "two"), article("a", "one")]) == 0
+    assert run("--threshold", "0.7", articles=[article("b", "two"), article("a", "one")]) == 0
     assert len(calls) == 1
     assert json.loads(out.read_text())["groups"] == [["b", "a"]]
 
@@ -124,7 +124,7 @@ def test_same_feed_runs_without_scoring_again(cli, capsys):
 def test_lone_surrogates_are_replaced_before_scoring(cli):
     run, out, _, calls = cli
     articles = [article("a", "one", headline="A\ud800", snippet="খবর\udfff"), article("b", "two")]
-    assert run(articles=articles) == 0
+    assert run("--threshold", "0.7", articles=articles) == 0
     assert calls[0][1] == [("A?. খবর?", "B. Snippet")]
     assert json.loads(out.read_text())["groups"] == [["a", "b"]]
 
