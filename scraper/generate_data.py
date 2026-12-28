@@ -3,7 +3,7 @@
 Scrapes 17 Bengali/English news sources, classifies articles into the
 app's fixed category taxonomy, and writes articles.json at the repo root.
 Published to GitHub Pages by .github/workflows/scrape.yml, which runs this
-4x/day.
+3x/day.
 
 Run manually:
     python scripts/generate.py
@@ -14,7 +14,10 @@ import json
 import logging
 import os
 from collections import defaultdict, deque
-from datetime import datetime
+from datetime import datetime, timedelta
+from http.client import HTTPException
+from urllib.parse import urlsplit
+from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
 from . import config, timestamps
@@ -25,6 +28,9 @@ logger = logging.getLogger(__name__)
 DHAKA_TZ = ZoneInfo("Asia/Dhaka")
 
 OUTPUT_PATH = os.path.join(config.PROJECT_ROOT, "articles.json")
+MAX_PREVIOUS_FEED_BYTES = 16 * 1024 * 1024
+MAX_ARTICLE_AGE = timedelta(days=7)
+AGE_LIMIT_EXEMPT_SOURCES = {"netranews", "thedissent"}
 
 # Single source of truth for the app's canonical category taxonomy: key,
 # display label, in display order ("main" always first).
@@ -610,7 +616,19 @@ def truncate_snippet(text, max_length=160):
     return text[:max_length].rsplit(" ", 1)[0] + "…"
 
 
+def _listing_published_at(source_slug, item, run_started_at):
+    try:
+        return timestamps.parse_published_at(source_slug, item.get("listing_time"), run_started_at)
+    except (OverflowError, ValueError):
+        return None
+
+
 def build_article(source_slug, source_name, category, item, fallback_image_url, run_started_at):
+    published_at = _listing_published_at(source_slug, item, run_started_at)
+    return _build_article(source_slug, source_name, category, item, fallback_image_url, published_at)
+
+
+def _build_article(source_slug, source_name, category, item, fallback_image_url, published_at):
     return {
         "id": make_article_id(source_slug, item["url"]),
         "category": category,
@@ -620,23 +638,60 @@ def build_article(source_slug, source_name, category, item, fallback_image_url, 
         "imageUrl": item.get("thumbnail") or fallback_image_url,
         "articleUrl": item["url"],
         "language": SOURCE_LANGUAGE.get(source_slug, "en"),
-        "publishedAt": timestamps.parse_published_at(
-            source_slug, item.get("listing_time"), run_started_at
-        ),
+        "publishedAt": published_at,
     }
 
 
-def enrich_item(source_module, item):
-    """Fill in a listing item's missing thumbnail/summary from the full
-    article page, since some sources' listings never include them."""
+def load_previous_feed():
+    """Return the last published articles indexed by exact URL, or no cache on failure."""
+    try:
+        with urlopen(config.PREVIOUS_FEED_URL, timeout=config.REQUEST_TIMEOUT) as response:
+            body = response.read(MAX_PREVIOUS_FEED_BYTES + 1)
+        if len(body) > MAX_PREVIOUS_FEED_BYTES:
+            raise ValueError("feed exceeds size limit")
+        feed = json.loads(body)
+        if not isinstance(feed, dict) or not isinstance(feed.get("articles"), list):
+            raise ValueError("expected an articles list")
+        previous_articles = {}
+        for article in feed["articles"]:
+            if not isinstance(article, dict) or not isinstance(article.get("articleUrl"), str):
+                raise ValueError("expected an article with a string articleUrl")
+            previous_articles[article["articleUrl"]] = article
+        return previous_articles
+    except (OSError, HTTPException, ValueError, RecursionError) as exc:
+        logger.warning("Could not load previous feed: %s", exc)
+        return {}
+
+
+def _is_http_image(image):
+    if not isinstance(image, str):
+        return False
+    try:
+        url = urlsplit(image)
+        return url.scheme in ("http", "https") and bool(url.hostname)
+    except ValueError:
+        return False
+
+
+def enrich_item(source_module, item, previous_article=None, fallback_image_url=""):
+    """Fill missing thumbnail/summary from the previous feed, then the article page."""
     if item.get("thumbnail") and item.get("summary"):
         return item
+    enriched = dict(item)
+    if previous_article:
+        image = previous_article.get("imageUrl")
+        snippet = previous_article.get("snippet")
+        if not enriched.get("thumbnail") and image != fallback_image_url and _is_http_image(image):
+            enriched["thumbnail"] = image
+        if not enriched.get("summary") and isinstance(snippet, str) and snippet.strip():
+            enriched["summary"] = snippet
+        if enriched.get("thumbnail") and enriched.get("summary"):
+            return enriched
     try:
         detail = source_module.fetch_article(item["url"])
     except Exception:
-        return item
+        return enriched
 
-    enriched = dict(item)
     if not enriched.get("thumbnail") and detail.get("image_url"):
         enriched["thumbnail"] = detail["image_url"]
     if not enriched.get("summary") and detail.get("paragraphs"):
@@ -644,7 +699,7 @@ def enrich_item(source_module, item):
     return enriched
 
 
-def collect_source_articles(source_slug, edition_date, run_started_at):
+def collect_source_articles(source_slug, edition_date, run_started_at, previous_articles=None):
     source_module = importlib.import_module(f"scraper.sources.{source_slug}")
     source_name = SOURCE_DISPLAY_NAMES.get(source_slug, source_slug)
 
@@ -665,6 +720,22 @@ def collect_source_articles(source_slug, edition_date, run_started_at):
 
     articles = []
     seen_urls = set()
+    previous_articles = previous_articles or {}
+    cutoff = None
+    if run_started_at is not None and source_slug not in AGE_LIMIT_EXEMPT_SOURCES:
+        cutoff = run_started_at - MAX_ARTICLE_AGE
+
+    def append_item(category, item):
+        published_at = _listing_published_at(source_slug, item, run_started_at)
+        if cutoff is not None and published_at and datetime.fromisoformat(published_at) < cutoff:
+            seen_urls.add(item["url"])  # an undated copy in a later section must not revive it
+            return
+        url = item["url"]
+        item = enrich_item(source_module, item, previous_articles.get(url), fallback_image_url)
+        seen_urls.add(url)
+        articles.append(
+            _build_article(source_slug, source_name, category, item, fallback_image_url, published_at)
+        )
 
     # First section is treated as this source's top/front listing -> "main",
     # unless it's one of SOURCES_WITH_MAPPED_MAIN_SECTION and has an
@@ -688,11 +759,7 @@ def collect_source_articles(source_slug, edition_date, run_started_at):
     for item in main_items:
         if not item.get("url") or item["url"] in seen_urls:
             continue
-        item = enrich_item(source_module, item)
-        seen_urls.add(item["url"])
-        articles.append(
-            build_article(source_slug, source_name, "main", item, fallback_image_url, run_started_at)
-        )
+        append_item("main", item)
 
     # Remaining sections are classified into canonical categories via
     # SECTION_CATEGORY_MAP (explicit, wins outright) or, failing that,
@@ -711,11 +778,7 @@ def collect_source_articles(source_slug, edition_date, run_started_at):
             category = classify_article_category(source_slug, slug, section_name, item.get("headline", ""))
             if category is None:
                 continue
-            item = enrich_item(source_module, item)
-            seen_urls.add(item["url"])
-            articles.append(
-                build_article(source_slug, source_name, category, item, fallback_image_url, run_started_at)
-            )
+            append_item(category, item)
 
     return articles
 
@@ -756,11 +819,14 @@ def build_output(edition_date, articles):
 def main():
     run_started_at = datetime.now(DHAKA_TZ)
     edition_date = run_started_at.date().isoformat()
+    previous_articles = load_previous_feed()
 
     all_articles = []
     for source_slug in config.SOURCES:
         try:
-            source_articles = collect_source_articles(source_slug, edition_date, run_started_at)
+            source_articles = collect_source_articles(
+                source_slug, edition_date, run_started_at, previous_articles
+            )
         except Exception as exc:
             logger.warning("Skipping source %s: %s", source_slug, exc)
             continue

@@ -3,6 +3,7 @@ import os
 import requests
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PREVIOUS_FEED_URL = "https://mehedibangladeshi.github.io/newshead/articles.json"
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
